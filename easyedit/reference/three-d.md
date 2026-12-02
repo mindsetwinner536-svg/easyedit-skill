@@ -53,6 +53,19 @@ mouth.scale.set(1.3-0.4*v, 0.3+1.1*v, 0.4);   // ปรับตามโคร�
 เช่น "ออกจากบ้าน" = ประตูเปิด ตัวละครก้าวออกมา · "ยกไม่ขึ้น" = ออกแรง ตัวเกร็ง ของไม่ขยับ
 กริยาที่ไม่มีในไฟล์นี้ให้ออกแบบท่าเอง ลูกค้าบอกท่าหรือมุมกล้องมา ทำตามลูกค้า
 
+## โครงข้อต่อและกล้อง (ศึกษาวิธี ห้ามถือเป็นแบบตัวละคร)
+ออกแบบสัดส่วน ทรง สี หน้า ผม ชุด และฉากใหม่ตามเรื่องเอง สิ่งที่ควรยืมคือ**การแยกกลุ่มตามข้อต่อ**และการคุมกล้องจากเวลา:
+```js
+// ตัว = ราก > ลำตัว > (หัว, แขน) · ขาแยกจากลำตัว · จุดหมุนของกลุ่มอยู่ที่ข้อต่อ แล้ววางชิ้นให้ห้อยลงจากจุดนั้น
+function rig(hipY,shoulderY,halfW){const root=new THREE.Group(),body=new THREE.Group(),head=new THREE.Group();root.add(body);body.add(head);head.position.y=shoulderY;
+  const limb=(x,y,par)=>{const g=new THREE.Group();g.position.set(x,y,0);par.add(g);return g;};
+  const arms=[-1,1].map(s=>limb(s*halfW,shoulderY,body)),legs=[-1,1].map(s=>limb(s*halfW*.4,hipY,root));
+  root.userData={body,head,arms,legs};return root;}
+// กล้องของ 1 ช็อต: เคลื่อนจากจุดหนึ่งไปอีกจุดแบบนุ่ม ช่วงเวลา a–b ตามประโยค
+function shot(cam,t,a,b,from,to,look,look2){const k0=Math.min(1,Math.max(0,(t-a)/(b-a))),k=k0*k0*(3-2*k0),L=(x,y)=>x+(y-x)*k,l2=look2||look;
+  cam.position.set(L(from[0],to[0]),L(from[1],to[1]),L(from[2],to[2]));cam.lookAt(L(look[0],l2[0]),L(look[1],l2[1]),L(look[2],l2[2]));}
+```
+
 ## เทคนิคเมื่อต้องการภาพละเอียด สว่าง สมจริงขึ้น
 เป็นวิธีทำ ไม่ใช่ฉากหรือตัวละครสำเร็จรูป เลือกใช้ตามเรื่องและสไตล์ที่ลูกค้าอยากได้
 
