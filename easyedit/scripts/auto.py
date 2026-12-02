@@ -6,7 +6,7 @@
   auto.py wait [--max 230]
         รอจนงานถึงจุดที่ต้องใช้ Claude / เสร็จ / พัง (หรือครบเวลา) แล้วพิมพ์สรุปสั้นๆ
   auto.py status
-  auto.py subs [--fixes fixes.txt] [--max-dur 2.5] [--lines 2] [--max-chars 16]
+  auto.py subs [--fixes fixes.txt] [--max-dur 2.5] [--lines 2] [--max-chars 13]
         ใส่คำที่ Claude แก้ (บรรทัดละ `a1#3|ข้อความใหม่`, เว้นว่างหลัง | = ลบท่อนนั้น) แล้วแบ่งซับทุกคลิป
   auto.py render preview|final [--aspect 1:1] [--until 4 --still 2]
         ทำคลิปเบื้องหลัง (แล้วใช้ wait) เสร็จแล้วสร้างภาพตรวจ qa.jpg แผ่นเดียว และ copy ไปให้ลูกค้า
@@ -90,6 +90,28 @@ def wait_setup(st, need):
         time.sleep(3)
 
 
+def has_video(path):
+    """มีภาพจริงไหม (ปกอัลบั้มในไฟล์ mp3 ไม่นับ)"""
+    r = sh(["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "stream_disposition=attached_pic",
+            "-of", "csv=p=0", path])
+    if r.returncode:
+        return True  # อ่านไม่ได้: ปล่อยให้ขั้นถัดไปรายงานข้อผิดพลาดของไฟล์เอง
+    return any(l.strip(", ") == "0" for l in r.stdout.splitlines())
+
+
+def wrap_audio(c):
+    """ลูกค้าแนบแค่เสียง: ทำวิดีโอจอดำครอบเสียง ให้ขั้นตัดต่อ/โหมดอิสระใช้ต่อได้"""
+    src = c.get("audio_src") or c["src"]
+    out = os.path.join(JOB, f"{c['id']}_audio.mp4")
+    dur = sh(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", src]).stdout.strip()
+    r = sh(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"color=c=black:s=1080x1920:r=30:d={dur}", "-i", src,
+            "-map", "0:v", "-map", "1:a", "-t", dur, "-c:v", "libx264", "-preset", "veryfast", "-crf", "30",
+            "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", out])
+    if r.returncode:
+        raise RuntimeError(f"อ่านไฟล์เสียงไม่ได้: {src} {r.stderr[-400:]}")
+    c["audio_src"], c["src"] = src, out
+
+
 def make_sheet(video, out, n=24, width=220):
     dur = float(sh(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", video]).stdout or 1)
     every = max(dur / n, 0.5)
@@ -131,6 +153,9 @@ def run_pipeline():
             wait_setup(st, "ffmpeg")
             step(st, "analyze", "กำลังดูคลิป")
             for c in st["clips"]:
+                if not has_video(c["src"]):
+                    wrap_audio(c)
+                    save(st)
                 info = json.loads(py("analyze.py", "info", c["src"]))
                 c.update({k: info[k] for k in ("width", "height", "duration", "has_audio")})
                 make_sheet(c["src"], os.path.join(JOB, f"{c['id']}_sheet.jpg"), 30)
@@ -324,17 +349,18 @@ def remap_missing(st):
     cands = [f for f in glob.glob(os.path.join(UPLOADS, "**", "*"), recursive=True) if os.path.isfile(f)]
     still, moved = [], {}
     for c in st["clips"]:
-        if os.path.exists(c["src"]):
+        key = "audio_src" if c.get("audio_src") else "src"  # งานจากเสียง: หาไฟล์เสียงเดิม ไม่ใช่วิดีโอครอบ
+        if os.path.exists(c[key]):
             continue
-        name = os.path.basename(c["src"])
+        name = os.path.basename(c[key])
         hit = next((f for f in cands if os.path.basename(f) == name), None)
         if not hit and c.get("size"):
             hit = next((f for f in cands if os.path.getsize(f) == c["size"]), None)
         if hit:
-            moved[c["src"]] = hit
-            c["src"] = hit
+            moved[c[key]] = hit
+            c[key] = hit
         else:
-            still.append(c["src"])
+            still.append(c[key])
     # แผนตัด/ข้อมูลคลิปที่เซฟไว้อ้างที่อยู่ไฟล์เดิม → เปลี่ยนเป็นที่อยู่ใหม่ด้วย
     for pat in ("edit.json", "cut_*.json", "clip_*.json", "graphics.json"):
         for f in glob.glob(os.path.join(JOB, pat)):
@@ -361,6 +387,11 @@ def cmd_resume(_):
                  "(งานที่ทำไว้ เช่น ถอดเสียง ซับ แผนตัด ไม่หาย จะทำต่อจากเดิม): " + ", ".join(missing))
     save(st)  # จำที่อยู่คลิปที่ผูกกลับแล้ว
     sh(["bash", os.path.join(HERE, "setup.sh")])  # เครื่องรีเซ็ต → ติดตั้งใหม่ / ยังอยู่ → ข้าม
+    for c in st["clips"]:
+        if c.get("audio_src") and not os.path.exists(c["src"]):
+            wait_setup(st, "ffmpeg")
+            wrap_audio(c)
+    save(st)
     saved = os.path.join(JOB, "free_index.html")
     if os.path.exists(saved) and not os.path.exists(os.path.join(JOB, "free", "index.html")):
         # โหมดอิสระ: สร้างโปรเจกต์ใหม่ (คลิป/ฟอนต์) แล้วใส่หน้าที่ออกแบบไว้กลับเข้าไป

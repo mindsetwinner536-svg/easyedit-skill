@@ -100,7 +100,7 @@ def cmd_list():
     hits = find_all()
     if not hits:
         print("ยังไม่มีสไตล์ที่บันทึกไว้")
-    for f, j in hits:
+    for f, j in sorted(hits, key=lambda h: h[1].get("saved", 0)):  # ล่าสุดอยู่ล่างสุด
         where = "ติดมากับสกิล" if f.startswith(os.path.abspath(SKILL_STYLES)) or "/styles/" in f else \
             "ลูกค้าแนบมา" if f.startswith(UPLOADS) else "บันทึกในแชตนี้"
         print(f"- {j.get('name')}  [{where}]  {time.strftime('%Y-%m-%d', time.localtime(j.get('saved', 0)))}"
@@ -119,6 +119,7 @@ def cmd_show(name):
         print(f"\nหน้าโหมดอิสระของสไตล์นี้: {p}  (free.py init แล้ว copy ส่วนออกแบบมาใส่ เปลี่ยนเวลาตาม cues.json ใหม่)")
     # สิ่งที่เรียนรู้ติดมาด้วย → ใส่ใน prefs ของงานนี้ทันที
     if j.get("prefs"):
+        os.makedirs(JOB, exist_ok=True)
         p = jload(PREFS, [])
         json.dump(p + [x for x in j["prefs"] if x not in p], open(PREFS, "w"), ensure_ascii=False, indent=1)
 

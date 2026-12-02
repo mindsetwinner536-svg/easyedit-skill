@@ -223,7 +223,7 @@ def main():
     ap.add_argument("transcript"); ap.add_argument("out")
     # ค่าเริ่มต้น: ช่วงละไม่เกิน 4 คำ บรรทัดเดียว (สไตล์รีล/TikTok)
     ap.add_argument("--max-words", type=int, default=4, help="คำสูงสุดต่อช่วง (0 = ไม่จำกัด)")
-    ap.add_argument("--max-chars", type=int, default=18, help="ตัวอักษรต่อบรรทัด (ไม่นับสระบน/ล่าง) 18 = พอดีจอ 9:16 ที่ขนาดซับเริ่มต้น")
+    ap.add_argument("--max-chars", type=int, default=None, help="ตัวอักษรต่อบรรทัด (ไม่นับสระบน/ล่าง) ค่าเริ่มต้น ไทย 13 ภาษาอื่น 20 = พอดีจอ 9:16")
     ap.add_argument("--lines", type=int, default=1)
     ap.add_argument("--max-dur", type=float, default=2.5, help="วินาทีสูงสุดต่อช่วงซับ")
     ap.add_argument("--min-dur", type=float, default=0.6)
@@ -231,6 +231,8 @@ def main():
     a = ap.parse_args()
     CUSTOM_WORDS.update(w.strip() for w in a.words.split(",") if w.strip())
     tr = json.load(open(a.transcript))
+    if a.max_chars is None:
+        a.max_chars = 13 if tr.get("language", "th") == "th" else 20
     cues = build(tr["segments"], a.max_chars, a.lines, a.max_dur, a.min_dur, a.max_words)
     json.dump({"timeline": "source", "source": tr.get("source"), "cues": cues},
               open(a.out, "w"), ensure_ascii=False, indent=1)

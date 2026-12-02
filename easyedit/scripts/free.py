@@ -9,7 +9,7 @@
   (ทำคลิป: ใส่ "free": "free" ใน edit.json แล้วใช้ auto.py render preview|final ตามปกติ
    ซับ/เพลง/เสียงเอฟเฟค/โทนสี จาก edit.json ใส่ทับให้หลังเรนเดอร์)
 """
-import glob, hashlib, json, os, re, shutil, subprocess, sys
+import filecmp, glob, hashlib, json, os, re, shutil, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -86,7 +86,7 @@ def assets_for(clips, proj):
         if c["src"] not in m:
             name = f"v{len(m) + 1}{os.path.splitext(c['src'])[1].lower() or '.mp4'}"
             dst = os.path.join(proj, "assets", name)
-            if not os.path.exists(dst) or os.path.getsize(dst) != os.path.getsize(c["src"]):
+            if not os.path.exists(dst) or not filecmp.cmp(dst, c["src"], shallow=False):
                 shutil.copy(c["src"], dst)
             m[c["src"]] = "assets/" + name
     return m
@@ -121,6 +121,7 @@ def cmd_init(force=False):
     if not gsap:
         sys.exit("ไม่พบ gsap.min.js — รัน setup.sh ก่อน")
     shutil.copy(gsap, os.path.join(proj, "assets", "gsap.min.js"))
+    shutil.copy(os.path.join(HERE, "..", "vendor", "three.min.js"), os.path.join(proj, "assets", "three.min.js"))  # งาน 3D (three-d.md)
     for d in FONT_DIRS:
         for f in glob.glob(os.path.join(d, "*.[ot]tf")):
             shutil.copy(f, os.path.join(proj, "fonts"))
@@ -218,7 +219,7 @@ def render(proj, out, final, fps):
     if n:
         sys.stderr.write(msg + "\n")
         sys.exit(f"โค้ด HyperFrames มีข้อผิดพลาด {n} จุด — แก้ index.html ตามด้านบนแล้วทำใหม่")
-    cmd = ["hyperframes", "render", "-f", str(fps), "-q", "standard" if final else "draft", "--quiet", "-o", out]
+    cmd = ["hyperframes", "render", "-f", str(fps), "-q", "standard", "--quiet", "-o", out]
     if final and full in RES:
         cmd += ["--resolution", RES[full]]
     print("กำลังเรนเดอร์หน้า HyperFrames" + (" (ไฟล์จริง)" if final else ""), flush=True)
@@ -233,17 +234,86 @@ def cmd_snap(times):
     proj = os.path.join(JOB, "free")
     E = json.load(open(os.path.join(JOB, "edit.json")))
     vid = render(proj, None, False, int(E.get("preview_fps", 24)))
+    if E.get("subtitles"):  # ภาพตรวจต้องเห็นซับ: ใส่ซับ/สีแบบเดียวกับ preview (หน้า HyperFrames ใช้แคชเดิม)
+        subbed = os.path.join(proj, "_snap_sub.mp4")
+        E2 = os.path.join(JOB, "_snap_edit.json")  # edit.json อาจยังไม่มี "free" ตอนตรวจภาพ
+        with open(E2, "w", encoding="utf-8") as fh:
+            json.dump(dict(E, free="free"), fh)
+        r = subprocess.run([sys.executable, os.path.join(HERE, "render.py"), E2, "--preview", "--out", subbed],
+                           capture_output=True, text=True)
+        if r.returncode:
+            print("⚠ ใส่ซับในภาพตรวจไม่สำเร็จ ภาพนี้ไม่มีซับ:", (r.stderr or r.stdout)[-300:])
+        else:
+            vid = subbed
+        os.remove(E2)
     outs = []
     for k, t in enumerate(times):
         f = os.path.join(proj, f"_snap{k}.jpg")
-        subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", str(t), "-i", vid, "-frames:v", "1", "-vf", "scale=270:-2", f])
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", str(t), "-i", vid, "-frames:v", "1", "-vf", "scale=360:-2", f])
         outs.append(f)
     jpg = os.path.join(proj, "snap.jpg")
-    subprocess.run(["ffmpeg", "-v", "error", "-y"] + sum((["-i", f] for f in outs), []) +
-                   ["-filter_complex", "".join(f"[{i}]" for i in range(len(outs))) + f"hstack=inputs={len(outs)}" if len(outs) > 1 else "null", jpg])
+    n = len(outs)
+    if n > 1:
+        W = 360
+        H = int(round(W * canvas(E)[1] / canvas(E)[0] / 2) * 2)
+        layout = "|".join(f"{(i % 4) * W}_{(i // 4) * H}" for i in range(n))
+        fc = "".join(f"[{i}]" for i in range(n)) + f"xstack=inputs={n}:layout={layout}:fill=black"
+    else:
+        fc = "null"
+    subprocess.run(["ffmpeg", "-v", "error", "-y"] + sum((["-i", f] for f in outs), []) + ["-filter_complex", fc, jpg])
     for f in outs:
         os.remove(f)
+    if os.path.exists(os.path.join(proj, "_snap_sub.mp4")):
+        os.remove(os.path.join(proj, "_snap_sub.mp4"))
     print(jpg)
+
+
+def cmd_peek(times):
+    """ภาพตรวจเฉพาะเฟรม ไม่เรนเดอร์ทั้งคลิป (เร็ว แต่ไม่มีซับ)"""
+    proj = os.path.join(JOB, "free")
+    out = os.path.join(proj, "peek")
+    shutil.rmtree(out, ignore_errors=True)
+    # --describe false: ห้ามส่งภาพของลูกค้าออกไปบริการภายนอก
+    r = subprocess.run(["hyperframes", "snapshot", proj, "--at", ",".join(f"{t:g}" for t in times), "--no-end",
+                        "--describe", "false", "-o", out], capture_output=True, text=True)
+    shots = sorted(glob.glob(os.path.join(out, "frame*.png")))
+    if r.returncode or not shots:
+        sys.exit("ถ่ายภาพตรวจไม่สำเร็จ ใช้ free.py snap แทน: " + (r.stderr or r.stdout)[-500:])
+    jpg = os.path.join(proj, "peek.jpg")
+    n = len(shots)
+    W, H = 360, int(round(360 * canvas(json.load(open(os.path.join(JOB, "edit.json"))))[1] /
+                          canvas(json.load(open(os.path.join(JOB, "edit.json"))))[0] / 2) * 2)
+    fc = "".join(f"[{i}]scale={W}:{H}[s{i}];" for i in range(n))
+    if n > 1:
+        layout = "|".join(f"{(i % 4) * W}_{(i // 4) * H}" for i in range(n))
+        fc += "".join(f"[s{i}]" for i in range(n)) + f"xstack=inputs={n}:layout={layout}:fill=black"
+    else:
+        fc += "[s0]null"
+    subprocess.run(["ffmpeg", "-v", "error", "-y", *sum((["-i", f] for f in shots), []),
+                    "-filter_complex", fc, "-frames:v", "1", jpg], check=True)
+    print(jpg)
+
+
+def cmd_mouth():
+    """ความดังของเสียงทีละเฟรม (0-1) → free/assets/mouth.js สำหรับปากตัวละครขยับตามเสียง"""
+    import numpy as np
+    E, clips, _ = load_edit()
+    vals = []
+    for c in clips:
+        sp = min(max(R.speed_of(c), 0.5), 2)
+        r = subprocess.run(["ffmpeg", "-v", "error", "-ss", str(c["in"]), "-t", str(c["out"] - c["in"]), "-i", c["src"],
+                            "-ac", "1", "-ar", "16000", "-af", f"atempo={sp}", "-f", "s16le", "-"],
+                           capture_output=True, check=True)
+        x = np.frombuffer(r.stdout, dtype="<i2").astype(np.float32) / 32768
+        n = round(R.clip_len(c) * 30)
+        for i in range(n):
+            part = x[i * len(x) // n:(i + 1) * len(x) // n]
+            vals.append(float(np.sqrt(np.mean(part ** 2))) if len(part) else 0.0)
+    top = float(np.percentile(vals, 95)) or 1
+    out = [round(min(max(v / top - 0.08, 0) * 1.1, 1), 2) for v in vals]
+    path = os.path.join(JOB, "free", "assets", "mouth.js")
+    open(path, "w").write("window.MOUTH=" + json.dumps(out) + ";\n")
+    print(f"{path} ({len(out)} เฟรม ที่ 30 fps)")
 
 
 def main():
@@ -257,6 +327,10 @@ def main():
     elif a[0] == "lint":
         msg, n = lint(os.path.join(JOB, "free"))
         print("ผ่าน ไม่มีข้อผิดพลาด" if not n else msg)
+    elif a[0] == "peek":
+        cmd_peek([float(t) for t in a[1:]] or [1.0])
+    elif a[0] == "mouth":
+        cmd_mouth()
     elif a[0] == "snap":
         cmd_snap([float(t) for t in a[1:]] or [1.0])
     else:

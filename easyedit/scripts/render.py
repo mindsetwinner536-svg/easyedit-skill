@@ -489,7 +489,7 @@ _COMB = re.compile(r"[ัิ-ฺ็-๎]")
 
 def make_ass(cues, style, W, H, path, avoid=None):
     unit = min(W, H) / 1080  # ค่าที่เป็นพิกเซลอ้างอิงจอ 1080 แล้วย่อ/ขยายตามขนาดจริง
-    st = {"font": "Prompt", "weight": 700, "size": 0.05, "color": "#FFFFFF",
+    st = {"font": "Kanit", "weight": 900, "size": 0.064, "color": "#FFFFFF",
           "outline_color": "#000000", "outline_px": 0,
           "shadow_px": 7, "shadow_color": "#000000", "shadow_opacity": 0.85, "blur": 0,
           "box": False, "box_color": "#000000", "box_opacity": 0.6,
@@ -744,7 +744,7 @@ def main():
         E["aspect"] = a.aspect
     base = os.path.dirname(os.path.abspath(a.edit))
     final = a.final
-    short = int(E.get("short_side", 1080)) if final else int(E.get("preview_short_side", 540))
+    short = int(E.get("short_side", 1080)) if final else int(E.get("preview_short_side", 720))
     W, H = out_size(E.get("aspect", "9:16"), short)
     fps = int(E.get("fps", 30)) if final else int(E.get("preview_fps", 24))
     fit = E.get("fit", "face")
@@ -779,12 +779,12 @@ def main():
         FR.JOB = base
         vid = FR.render(os.path.join(base, E["free"]), None, final, fps)
         infos[vid] = probe(vid)
-        clips = [{"src": vid, "in": 0.0, "out": infos[vid]["dur"], "fit": "fit", "_group": 0}]
+        clips = [{"src": vid, "in": 0.0, "out": min(infos[vid]["dur"], a.until or 1e9), "fit": "fit", "_group": 0}]
         E = {k: v for k, v in E.items() if k not in ("layout", "background")}
     out = a.out or os.path.join(base, ("final" if final else "sample" if a.until else "preview")
                                 + f"_{E.get('aspect', '9:16').replace(':', 'x')}.mp4")
     tmp = tempfile.mkdtemp(prefix="easyedit_")
-    preset, crf = ("medium", 20) if final else ("veryfast", 30)
+    preset, crf = ("medium", 20) if final else ("veryfast", 23)
 
     # 1) ตัดแต่ละคลิปเป็นขนาดเดียวกันหมด (+ ความเร็ว + โทนสี)
     parts = []
@@ -1051,7 +1051,7 @@ def main():
     else:
         cmd += ["-map", "0:v"]
     cmd += ["-map", amap, "-c:v", "libx264", "-preset", preset, "-crf", str(crf), "-pix_fmt", "yuv420p",
-            "-maxrate", "8M" if final else "2M", "-bufsize", "16M" if final else "4M",
+            "-maxrate", "8M" if final else "6M", "-bufsize", "16M" if final else "12M",
             "-r", str(fps), "-c:a", "aac", "-b:a", "192k" if final else "128k", "-movflags", "+faststart",
             "-shortest", out]
     run(cmd)
