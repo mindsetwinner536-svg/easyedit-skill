@@ -122,3 +122,42 @@ function walk(p,t){const u=p.userData,s=Math.sin(t*2*Math.PI);   // u.body, u.le
 ## ตรวจ
 ระหว่างแก้ใช้ `free.py peek` (เร็ว) รอบสุดท้าย `free.py snap` ทุกช็อต: หน้าไม่ถูกบัง/ไม่จ้า · สีหน้าถูกอารมณ์ · ของไม่ทะลุกัน · ของสำคัญอยู่ในเฟรม
 เรนเดอร์ช้ากว่าการ์ตูน 2D · เงา `mapSize` 1024-2048 พอ
+
+## สูตรพลังและหลักการขยับ (ศึกษาวิธี ปรับขนาด สี จังหวะ ตามงานและคำสั่งลูกค้า ทุกอย่างเปิด/ปิดแยกกันได้)
+หลักการขยับ: **เตรียมท่า → ทำ → ค้างตามแรง** (ถอยก่อนพุ่ง เลยเป้านิดแล้วเข้าที่) · การเดินให้ก้าวตรงกับระยะที่ตัวละครขยับจริง ไม่ให้เท้าไถล
+ถ้ามีเรฟ ใช้ตัวเลขจาก `analyze.py refbrief` (จังหวะขยับ Hz ของช็อตที่เดิน/ปล่อยพลัง) เป็นความถี่ก้าวและความเร็ว
+```js
+function anticip(k){k=Math.min(1,Math.max(0,k));if(k<.3)return -.18*Math.sin(k/.3*Math.PI/2);const u=(k-.3)/.7;return -.18+(1.18+.12*Math.sin(u*Math.PI))*(1-Math.pow(1-u,3));}
+// เดินตามระยะจริง: dist = ระยะสะสม ณ เวลา t · stride = ความยาวก้าว
+function walkAt(p,dist,stride){const u=p.userData,s=Math.sin(dist/stride*Math.PI);u.body.position.y=Math.abs(s)*.14-.07;
+  u.legs.forEach((l,i)=>l.rotation.x=(i?-s:s)*.65);u.arms.forEach((a,i)=>a.rotation.x=(i?s:-s)*.65);}
+// รวมพลัง: ละอองไหลเข้าหามือช่วง len ก่อนเวลา t0
+function charge(wisps,hand,t,t0,len){const k=Math.min(1,Math.max(0,(t-(t0-len))/len));wisps.forEach((w,i)=>{const a=i*2.399,r=(1-k)*3+.1;
+  w.position.set(hand.x+Math.cos(a)*r,hand.y+Math.sin(a*1.3)*r*.7,hand.z+Math.sin(a)*r*.5);w.visible=k>0&&k<1;});}
+// ปล่อย: วงคลื่นขยาย (ring เป็นวงแบน วัสดุ additive) + แสงวาบ (PointLight) ที่ t0
+function burst(ring,light,t,t0){const k=Math.max(0,t-t0);ring.visible=k>0&&k<1.2;const s=1+k*18;ring.scale.set(s,s,1);
+  ring.material.opacity=Math.max(0,1-k/1.2);light.intensity=k>0?40*Math.exp(-k*6):0;}
+// จอสั่น: บวกค่านี้เข้าตำแหน่งกล้อง · amp หน่วยฉาก
+function shake(t,t0,amp,dur){const k=t-t0;if(k<0||k>dur)return[0,0];const f=(1-k/dur)*amp;return[Math.sin(k*90)*f,Math.cos(k*77)*f];}
+// ลำแสง: m = กระบอก (CylinderGeometry รัศมี 1 สูง 1, วัสดุ additive) ยืดจาก from ไป to ภายใน len วินาที
+function beam(m,from,to,t,t0,len){const k=Math.min(1,Math.max(0,(t-t0)/len)),d=new THREE.Vector3().subVectors(to,from),L=d.length()*k,p=1+.15*Math.sin(t*40);
+  m.visible=k>0;m.position.copy(from).addScaledVector(d.clone().normalize(),L/2);m.scale.set(p,Math.max(L,1e-4),p);
+  m.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),d.clone().normalize());}
+```
+รอยแตกพื้น: กล่องแบนเรืองสีส้ม วางสุ่มด้วย `rnd()` มีเมล็ด ให้ `emissiveIntensity` ไล่ขึ้นตามเวลา · เปลี่ยนสีพลังตามเรื่อง (ฟ้า ส้ม เขียว ม่วง) ไม่ล็อกสี
+
+## แสงฟุ้งทั้งภาพ (bloom) — สวิตช์เปิด/ปิด ลูกค้าไม่เอาก็ใช้ `R.render(S,cam)` ปกติ
+ส่วนสว่างของภาพฟุ้งออกเหมือนเอนจินเกม ใช้แทน `R.render(S,cam)` ใน `draw(t)` · `W,H` = ขนาดจริงของผืน (ผืนครึ่ง 540x960 ที่ pixelRatio 2 = 1080x1920) · เรนเดอร์ช้าลงราว 1.3–2 เท่า
+```js
+function makeBloom(R,W,H){const o={minFilter:THREE.LinearFilter,magFilter:THREE.LinearFilter},rt=new THREE.WebGLRenderTarget(W,H,o),a=new THREE.WebGLRenderTarget(W>>1,H>>1,o),b=new THREE.WebGLRenderTarget(W>>1,H>>1,o);
+  const quad=new THREE.Mesh(new THREE.PlaneGeometry(2,2)),oc=new THREE.OrthographicCamera(-1,1,1,-1,0,1),sc=new THREE.Scene();sc.add(quad);
+  const mat=(f,u)=>new THREE.ShaderMaterial({uniforms:u,vertexShader:"varying vec2 v;void main(){v=uv;gl_Position=vec4(position,1.);}",fragmentShader:f,depthTest:false,depthWrite:false});
+  const bright=mat("uniform sampler2D t;uniform float th;varying vec2 v;void main(){vec4 c=texture2D(t,v);float l=max(c.r,max(c.g,c.b));gl_FragColor=vec4(c.rgb*smoothstep(th,th+.25,l),1.);}",{t:{value:null},th:{value:.72}});
+  const blur=mat("uniform sampler2D t;uniform vec2 d;varying vec2 v;void main(){vec4 s=texture2D(t,v)*.227;s+=(texture2D(t,v+d*1.38)+texture2D(t,v-d*1.38))*.316;s+=(texture2D(t,v+d*3.23)+texture2D(t,v-d*3.23))*.07;gl_FragColor=s;}",{t:{value:null},d:{value:new THREE.Vector2()}});
+  const comp=mat("uniform sampler2D t,g;uniform float k;varying vec2 v;void main(){vec3 c=texture2D(t,v).rgb+texture2D(g,v).rgb*k;gl_FragColor=vec4(pow(c,vec3(1./2.2)),1.);}",{t:{value:null},g:{value:null},k:{value:.9}});
+  const pass=(m,from,to)=>{quad.material=m;m.uniforms.t.value=from.texture;R.setRenderTarget(to);R.render(sc,oc);};
+  return function(S,cam,strength,th){R.setRenderTarget(rt);R.render(S,cam);bright.uniforms.th.value=th==null?.72:th;pass(bright,rt,a);
+    for(let i=0;i<3;i++){blur.uniforms.d.value.set(2.2/(W>>1),0);pass(blur,a,b);blur.uniforms.d.value.set(0,2.2/(H>>1));pass(blur,b,a);}
+    comp.uniforms.g.value=a.texture;comp.uniforms.k.value=strength;pass(comp,rt,null);};}
+// ใช้: const bloom=makeBloom(R,1080,1920); ใน draw(t): bloom(S,cam,0.9); (strength 0 = ไม่ฟุ้ง) ถ้าสีผิดเพี้ยน ปรับเกณฑ์ที่ th
+```

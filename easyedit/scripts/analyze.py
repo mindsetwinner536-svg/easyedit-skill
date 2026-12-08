@@ -7,6 +7,8 @@
       แผนตัดช่วงเงียบ (clips สำหรับ edit.json)
   python3 analyze.py ref VIDEO OUTDIR
       ถอดสไตล์คลิปเรฟ: จังหวะตัด, ภาพถี่ช่วงที่มีตัวหนังสือ/กราฟิก → OUTDIR/ref.json + ภาพ
+  python3 analyze.py refbrief VIDEO OUTDIR
+      สมุดสรุปเรฟรายช็อต: ความยาว การเคลื่อนไหว จังหวะขยับ (Hz) กล้องสะดุ้ง สี ความสว่าง เรืองแสง + ภาพกลางช็อต → OUTDIR/refbrief.json
   python3 analyze.py frames VIDEO OUTDIR T1 [T2 ...]
       ดึงภาพเต็มความชัดตามเวลาที่ระบุ (ใช้ตรวจซับ/กราฟิก)
 """
@@ -205,6 +207,54 @@ def cmd_frames(path, outdir, times):
         print(f)
 
 
+def cmd_refbrief(path, outdir, fps=12):
+    """สมุดสรุปเรฟ: ทุกช็อต (ความยาว การเคลื่อนไหว จังหวะขยับ กล้องสั่น สี ความสว่าง) + ภาพกลางช็อต → OUTDIR/refbrief.json"""
+    import numpy as np
+    os.makedirs(outdir, exist_ok=True)
+    i = info(path)
+    gw, gh = 36, 64
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-an", "-vf", f"fps={fps},scale={gw}:{gh}", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+                         capture_output=True).stdout
+    fr = np.frombuffer(raw, np.uint8)[: len(raw) // (gw * gh * 3) * gw * gh * 3].reshape(-1, gh, gw, 3).astype(np.float32)
+    g = fr.mean(axis=3)
+    d = np.abs(np.diff(g, axis=0)).mean(axis=(1, 2))               # พลังงานการเคลื่อนไหวรายเฟรม
+    cuts = [0] + [k + 1 for k in np.where(d > max(18.0, d.mean() + 4 * d.std()))[0]] + [len(g)]
+    shots = []
+    for a, b in zip(cuts, cuts[1:]):
+        if b - a < 3:
+            continue
+        seg = d[a:b - 1] if b - a > 2 else d[a:b]
+        seg = seg[np.abs(seg - np.median(seg)) < 18.0] if len(seg) > 3 else seg
+        x = seg - seg.mean()
+        rate = 0.0
+        if len(x) >= 12 and x.std() > 0.05:
+            sp = np.abs(np.fft.rfft(x * np.hanning(len(x)))); fq = np.fft.rfftfreq(len(x), 1 / fps)
+            band = (fq > 0.8) & (fq < 5)
+            if band.any():
+                rate = float(fq[band][sp[band].argmax()])
+        mid = fr[(a + b) // 2]
+        top, bot = mid[: gh // 2].mean(axis=(0, 1)), mid[gh // 2:].mean(axis=(0, 1))
+        hexc = lambda c: "#%02x%02x%02x" % tuple(int(v) for v in c)
+        shakes = int((np.abs(np.diff(seg)) > seg.std() * 2.5 + 1.5).sum()) if len(seg) > 4 else 0
+        shots.append({"start": round(a / fps, 2), "end": round(b / fps, 2), "dur": round((b - a) / fps, 2),
+                      "motion": round(float(seg.mean()), 2), "motion_peak_at": round((a + int(seg.argmax())) / fps, 2),
+                      "rhythm_hz": round(rate, 2), "jerks": shakes, "bright": round(float(mid.mean()) / 255, 2),
+                      "top": hexc(top), "bottom": hexc(bot), "glow": bool(mid.max(axis=2).ravel().max() > 250 and (mid.mean(axis=2) > 235).mean() > 0.01)})
+    for n, sh in enumerate(shots):
+        t = (sh["start"] + sh["end"]) / 2
+        sh["frame"] = os.path.join(outdir, f"ref_shot_{n:02d}.jpg")
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", str(t), "-i", path, "-frames:v", "1", "-vf", "scale=270:-2", sh["frame"]])
+    out = {"file": i["file"], "duration": i["duration"], "shots": shots,
+           "avg_shot_sec": round(sum(s_["dur"] for s_ in shots) / max(len(shots), 1), 2)}
+    json.dump(out, open(os.path.join(outdir, "refbrief.json"), "w"), ensure_ascii=False, indent=1)
+    sheet = os.path.join(outdir, "refbrief_sheet.jpg")
+    cols = 8; rows = (len(shots) + cols - 1) // cols
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-framerate", "1", "-i", os.path.join(outdir, "ref_shot_%02d.jpg"), "-vf", f"tile={cols}x{rows}", "-frames:v", "1", sheet])
+    print(f"ช็อต {len(shots)} ช็อต เฉลี่ย {out['avg_shot_sec']} วิ → {sheet}")
+    for n, sh in enumerate(shots):
+        print(f"{n:2d} {sh['start']:6.1f}-{sh['end']:6.1f} ขยับ {sh['motion']:5.1f} จังหวะ {sh['rhythm_hz']:.1f}Hz สะดุ้ง {sh['jerks']} สว่าง {sh['bright']:.2f} {sh['top']}/{sh['bottom']}{' เรืองแสง' if sh['glow'] else ''}")
+
+
 if __name__ == "__main__":
     a = sys.argv[1:]
     if not a:
@@ -220,6 +270,8 @@ if __name__ == "__main__":
         cmd_silence(a[1], a[2], **kw)
     elif a[0] == "ref":
         cmd_ref(a[1], a[2])
+    elif a[0] == "refbrief":
+        cmd_refbrief(a[1], a[2])
     elif a[0] == "frames":
         cmd_frames(a[1], a[2], a[3:])
     else:
